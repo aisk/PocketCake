@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text.RegularExpressions;
 using PocketCake.Core.Device;
 using PocketCake.Core.Protocol;
 using Windows.Devices.Enumeration;
@@ -25,14 +26,23 @@ public sealed class MidiTransport : ITransport
         remove { }
     }
 
-    /// <summary>USB-MIDI devices from the OS MIDI stack, merged by name across directions.</summary>
+    /// <summary>
+    /// Windows MIDI Services (Win11 24H2+) suffixes each port with its group index, e.g.
+    /// "Pocket Master [0]" (out) / "Pocket Master [1]" (in), so both directions differ by name.
+    /// </summary>
+    private static readonly Regex PortSuffix = new(@"\s*\[\d+\]$", RegexOptions.Compiled);
+
+    /// <summary>The device name with any per-port "[n]" suffix removed.</summary>
+    private static string BaseName(string portName) => PortSuffix.Replace(portName, "");
+
+    /// <summary>USB-MIDI devices from the OS MIDI stack, merged by base name across directions.</summary>
     public static async Task<List<UsbMidiDevice>> EnumerateAsync()
     {
         var ins = await DeviceInformation.FindAllAsync(MidiInPort.GetDeviceSelector());
         var outs = await DeviceInformation.FindAllAsync(MidiOutPort.GetDeviceSelector());
 
-        var inNames = ins.Select(d => d.Name).ToHashSet();
-        var outNames = outs.Select(d => d.Name).ToHashSet();
+        var inNames = ins.Select(d => BaseName(d.Name)).ToHashSet();
+        var outNames = outs.Select(d => BaseName(d.Name)).ToHashSet();
 
         return inNames.Union(outNames)
             .Order()
@@ -97,9 +107,13 @@ public sealed class MidiTransport : ITransport
         _out = outPort;
     }
 
-    /// <summary>The port named exactly <paramref name="name"/>, else the first whose name contains it.</summary>
+    /// <summary>
+    /// The port named exactly <paramref name="name"/> (ignoring a "[n]" suffix), else the first
+    /// whose name contains it.
+    /// </summary>
     private static DeviceInformation? FindPort(IReadOnlyList<DeviceInformation> ports, string name) =>
         ports.FirstOrDefault(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase))
+        ?? ports.FirstOrDefault(d => string.Equals(BaseName(d.Name), BaseName(name), StringComparison.OrdinalIgnoreCase))
         ?? ports.FirstOrDefault(d => d.Name.Contains(name, StringComparison.OrdinalIgnoreCase));
 
     private void OnMessage(MidiInPort sender, MidiMessageReceivedEventArgs args)
